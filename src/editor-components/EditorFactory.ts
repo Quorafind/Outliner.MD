@@ -1,3 +1,4 @@
+import { safeModify } from "../utils/safeModify";
 import { App, Component, debounce, Editor, TFile } from "obsidian";
 import { EmbeddableMarkdownEditor } from "./MarkdownEditor";
 import { editorRangeUtils } from "../utils/editorRangeUtils";
@@ -393,9 +394,12 @@ export class EditorFactory {
 		const { foldByDefault = false, disableTimeFormat = false } = options;
 
 		// Create the shared event handlers
+		let savedData = data;
 		const requestSave = debounce(async (file: TFile, data: string) => {
 			if (file) {
-				await app.vault.modify(file, data);
+				const base = savedData;
+				savedData = data;
+				await safeModify(app, file, base, data);
 			}
 		}, 400);
 

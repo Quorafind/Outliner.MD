@@ -8,6 +8,7 @@ import {
 	Setting,
 	TextFileView,
 	TFile,
+	Notice,
 	type ViewStateResult,
 	WorkspaceLeaf,
 } from "obsidian";
@@ -26,6 +27,19 @@ import {
 } from "./editor-components/EditorBuilder";
 import { EditorType } from "./editor-components/EditorTypes";
 import { EditorFactory } from "./editor-components/EditorFactory";
+import { mergeThreeWay } from "./utils/mergeText";
+
+// Frontmatter only counts when it opens the file, and it ends at the FIRST
+// closing delimiter. A greedy match ran to the last `---` in the document, so
+// every `---` thematic break swallowed everything above it.
+function splitFrontmatter(data: string) {
+	const match = /^---\n[\s\S]*?\n---/.exec(data);
+	if (!match) return { frontmatter: "", body: data.trimStart() };
+	return {
+		frontmatter: match[0],
+		body: data.substring(match[0].length).trimStart(),
+	};
+}
 
 export function isEmebeddedLeaf(leaf: WorkspaceLeaf) {
 	// Work around missing enhance.js API by checking match condition instead of looking up parent
@@ -53,6 +67,9 @@ export class OutlinerEditorView
 	clearFilterBtn: HTMLElement | undefined;
 
 	changedBySelf: boolean = false;
+	// True while the editor is being replaced with the file's content from
+	// disk, so that change is not treated as a local edit and saved back.
+	applyingDiskData: boolean = false;
 
 	inlineTitleEl: HTMLElement = createEl("div", { cls: "inline-title" });
 
@@ -81,34 +98,87 @@ export class OutlinerEditorView
 		return this.file?.basename || this.filePath;
 	}
 
+	// Obsidian calls this whenever the file changed on disk (and on load).
+	// Compare against what the editor shows NOW, not the snapshot taken when
+	// the note opened: the old comparison skipped real changes, the editor
+	// kept its stale text, and the next keystroke saved that stale text over
+	// whatever another app (GitSync, a script) had written.
 	setViewData(data: string, clear: boolean) {
-		if (
-			data.replace(this.frontmatter, "").trimStart() ===
-			this.fileContentData.trimStart()
-		) {
-			// new Notice('No changes to save');
-
-			return;
-		}
-
-		if (!this.editor) return;
-
-		this.editor.replaceRange(
-			data.replace(this.frontmatter, "").trimStart(),
-			{
-				line: 0,
-				ch: 0,
-			},
-			this.editor.offsetToPos(this.editor.cm.state.doc.length)
-		);
-
-		// this.editor.scrollTo(null, currentScrollInfo.top);
-
+		const { frontmatter, body } = splitFrontmatter(data);
+		this.frontmatter = frontmatter;
+		this.fileContentData = body;
 		this.data = data;
+
+		// No editor yet: createEditor() builds it from fileContentData.
+		if (!this.editor) return;
+		if (this.editor.cm.state.doc.toString() === body) return;
+
+		const cursor = this.editor.getCursor();
+		this.applyingDiskData = true;
+		try {
+			this.editor.replaceRange(
+				body,
+				{ line: 0, ch: 0 },
+				this.editor.offsetToPos(this.editor.cm.state.doc.length)
+			);
+		} finally {
+			this.applyingDiskData = false;
+		}
+		this.data = data;
+		const lastLine = this.editor.lineCount() - 1;
+		const line = Math.min(cursor.line, lastLine);
+		this.editor.setCursor({
+			line,
+			ch: Math.min(cursor.ch, this.editor.getLine(line).length),
+		});
 	}
 
 	getViewData(): string {
 		return this.data || "";
+	}
+
+	composeData(body: string) {
+		return this.frontmatter ? `${this.frontmatter}\n\n${body}` : body;
+	}
+
+	// Native TextFileView.save() writes the buffer without looking at the
+	// disk, which is safe on desktop because its file watcher reports every
+	// outside change. Obsidian on Android misses changes made while the app is
+	// in the background, so re-read the file first and merge, the same way
+	// Obsidian merges when it does notice a change under unsaved edits.
+	async save(clear?: boolean): Promise<void> {
+		const file = this.file;
+		const base: string | undefined = (this as any).lastSavedData;
+		if (file && base !== undefined) {
+			const disk = await this.app.vault.read(file);
+			const local = this.getViewData();
+			if (disk !== base && disk !== local) {
+				const merged =
+					local === base ? disk : mergeThreeWay(base, local, disk);
+				(this as any).lastSavedData = disk;
+				this.setViewData(merged, false);
+				if (local !== base) {
+					new Notice(
+						`${file.basename} changed on disk; merged your edits into it.`
+					);
+				}
+				if (merged === disk) {
+					(this as any).dirty = false;
+					return;
+				}
+			}
+		}
+		return super.save(clear);
+	}
+
+	// Re-check the file when the app or this tab comes back into focus, since
+	// Android does not rescan the vault on resume.
+	async reloadIfChangedOnDisk() {
+		const file = this.file;
+		if (!file || (this as any).saving) return;
+		const disk = await this.app.vault.read(file);
+		if (disk === (this as any).lastSavedData) return;
+		await (this as any).onModify(file);
 	}
 
 	getIcon() {
@@ -252,11 +322,12 @@ export class OutlinerEditorView
 			.disableTimeFormat(!this.plugin.settings.timeFormatWidget)
 			.withEventHandlers({
 				onSave: () => {
+					if (this.applyingDiskData) return;
 					this.requestSave();
 				},
 				onChange: (update) => {
-					this.data =
-						`${this.frontmatter}\n\n` + update.state.doc.toString();
+					if (this.applyingDiskData) return;
+					this.data = this.composeData(update.state.doc.toString());
 					this.requestSave();
 				},
 			})
@@ -314,19 +385,9 @@ export class OutlinerEditorView
 				const file = this.app.vault.getFileByPath(state.file);
 				if (file) {
 					const data = await this.app.vault.read(file);
-					// const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatterPosition;
-					const frontmatter = /^---\n[\s\S]*\n---/m.exec(data);
-					let finalData = data;
-
-					if (frontmatter) {
-						// const frontmatterStart = frontmatter.index;
-						const frontmatterEnd =
-							frontmatter.index + frontmatter[0].length;
-						this.frontmatter = frontmatter[0];
-						finalData = data.substring(frontmatterEnd);
-					}
-
-					this.fileContentData = finalData.trimStart();
+					const { frontmatter, body } = splitFrontmatter(data);
+					this.frontmatter = frontmatter;
+					this.fileContentData = body;
 					try {
 						this.loadEditor();
 					} catch (e) {
@@ -554,6 +615,17 @@ export class OutlinerEditorView
 	async onOpen() {
 		this.load();
 		this.registerSearchActionBtn();
+
+		this.registerDomEvent(document, "visibilitychange", () => {
+			if (document.visibilityState === "visible") {
+				this.reloadIfChangedOnDisk();
+			}
+		});
+		this.registerEvent(
+			this.app.workspace.on("active-leaf-change", (leaf) => {
+				if (leaf === this.leaf) this.reloadIfChangedOnDisk();
+			})
+		);
 	}
 
 	onunload() {

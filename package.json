@@ -24,6 +24,7 @@
 		"@rollup/plugin-terser": "^0.4.4",
 		"@sveltejs/vite-plugin-svelte": "^3.1.0",
 		"@tsconfig/svelte": "^5.0.4",
+		"@types/diff-match-patch": "^1.0.36",
 		"@types/node": "^20.12.7",
 		"@types/obsidian-typings": "npm:obsidian-typings@^1.1.1",
 		"@typescript-eslint/eslint-plugin": "6.21.0",
@@ -52,7 +53,8 @@
 	},
 	"dependencies": {
 		"@codemirror/commands": "^6.8.1",
-		"@codemirror/search": "^6.5.11"
+		"@codemirror/search": "^6.5.11",
+		"diff-match-patch": "1.0.5"
 	},
 	"license": "FSL-1.1-Apache-2.0",
 	"repository": {

@@ -12,6 +12,8 @@ import { EditorBuilder } from "../../editor-components/EditorBuilder";
 import { EditorFactory } from "../../editor-components/EditorFactory";
 import { EditorType } from "../../editor-components/EditorTypes";
 import { editorRangeUtils } from "../../utils/editorRangeUtils";
+import { mergeThreeWay } from "../../utils/mergeText";
+import { safeModify } from "../../utils/safeModify";
 
 export class EmbeddedEditor extends Component {
 	plugin: OutlinerViewPlugin;
@@ -85,10 +87,16 @@ export class EmbeddedEditor extends Component {
 
 	updateFile = debounce(async (file: TFile) => {
 		if (file.path === this.file?.path) {
-			const data = await this.app.vault.read(file);
-			if (this.data === data) return;
+			const disk = await this.app.vault.read(file);
+			if (this.data === disk) return;
 
-			this.data = data;
+			// Edits are only saved on blur, so keep the ones still pending.
+			const local = this.editor?.cm.state.doc.toString();
+			const data =
+				this.data !== undefined && local !== undefined && local !== this.data
+					? mergeThreeWay(this.data, local, disk)
+					: disk;
+			this.data = disk;
 
 			// Update editor content if it exists
 			if (this.editor) {
@@ -163,12 +171,20 @@ export class EmbeddedEditor extends Component {
 		200
 	);
 
-	requestSave = debounce(async (file: TFile, data: string) => {
-		if (file) {
-			this.data = data;
-			await this.app.vault.modify(file, data);
-		}
-	}, 400);
+	private writeSave = debounce(
+		async (file: TFile, data: string, base: string | undefined) => {
+			// What the editor shows is the base for its next edits. If the file had
+			// changed, updateFile() then loads the merged text into the editor.
+			if (this.data === base) this.data = data;
+			const written = await safeModify(this.app, file, base, data);
+			if (written !== data) this.updateFile(file);
+		},
+		400
+	);
+
+	requestSave(file: TFile, data: string) {
+		if (file) this.writeSave(file, data, this.data);
+	}
 
 	createEditor() {
 		if (!this.file) return;

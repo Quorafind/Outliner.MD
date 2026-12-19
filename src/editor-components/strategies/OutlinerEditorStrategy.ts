@@ -1,3 +1,4 @@
+import { safeModify } from "../../utils/safeModify";
 import { App, Component, debounce, Editor, TFile } from "obsidian";
 import { EditorStrategy, EditorCreationResult } from "./EditorStrategy";
 import { BaseEditorConfig, EditorType, OutlinerEditorConfig } from "../EditorTypes";
@@ -93,9 +94,12 @@ export class OutlinerEditorStrategy extends EditorStrategy {
 		const { foldByDefault = true, disableTimeFormat = false } = config;
 
 		// Create the shared event handlers
+		let savedData = data;
 		const requestSave = debounce(async (file: TFile, data: string) => {
 			if (file) {
-				await app.vault.modify(file, data);
+				const base = savedData;
+				savedData = data;
+				await safeModify(app, file, base, data);
 			}
 		}, 400);
 

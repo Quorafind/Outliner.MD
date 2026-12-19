@@ -44,6 +44,7 @@ import { initSectionFeature } from "./utils/sectionFeature";
 import { createSectionLineRender } from "./cm/RenderSectionLine";
 import { DragDropManager } from "./components/drag-n-drop/dragDropManager";
 import { pluginInfoField } from "./cm/pluginInfo";
+import { guardTextFileViews, guardWriteData } from "./utils/safeModify";
 
 const FRONT_MATTER_KEY = "outliner";
 
@@ -98,6 +99,7 @@ export default class OutlinerViewPlugin extends Plugin {
 
 		this.registerRibbons();
 
+		this.register(guardTextFileViews());
 		this.patchMarkdownView(this);
 		await this.noteAsNotebook();
 
@@ -266,6 +268,11 @@ export default class OutlinerViewPlugin extends Plugin {
 					""
 					// @ts-expect-error - This is a private method
 				) as WidgetEditorView;
+
+			let embedProto = Object.getPrototypeOf(widgetEditorView);
+			while (embedProto && !Object.hasOwn(embedProto, "writeData"))
+				embedProto = Object.getPrototypeOf(embedProto);
+			plugin.register(guardWriteData(embedProto));
 
 			widgetEditorView.editable = true;
 			widgetEditorView.showEditor();
