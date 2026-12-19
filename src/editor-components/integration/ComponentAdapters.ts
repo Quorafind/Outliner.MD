@@ -1,3 +1,4 @@
+import { safeModify } from "../../utils/safeModify";
 import { App, Component, TFile, Editor, debounce, EventRef } from "obsidian";
 import {
 	EditorComponent,
@@ -142,9 +143,7 @@ export class FileEditorComponentImpl
 		if (!this.file || !this.editor) return;
 
 		const content = this.editor.getValue();
-		await this.app.vault.modify(this.file, content);
-
-		this.data = content;
+		this.data = await safeModify(this.app, this.file, this.data, content);
 		this.state.hasUnsavedChanges = false;
 
 		if (this.eventHandlers?.onSave) {

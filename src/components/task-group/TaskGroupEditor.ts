@@ -1,3 +1,4 @@
+import { safeModify } from "../../utils/safeModify";
 import { App, Component, debounce, Editor, setIcon, TFile } from "obsidian";
 import { getAPI } from "obsidian-dataview";
 import OutlinerViewPlugin from "../../OutlinerViewIndex";
@@ -103,7 +104,9 @@ export class TaskGroupEditor extends Component {
 		const file = this.app.vault.getFileByPath(path);
 		if (file) {
 			this.editing = false;
-			await this.app.vault.modify(file, data);
+			const base = this.contentMap.get(path);
+			this.contentMap.set(path, data);
+			await safeModify(this.app, file, base, data);
 		}
 	}, 3000);
 
